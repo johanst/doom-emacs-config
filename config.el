@@ -203,6 +203,12 @@ whatever debugger was used")
   (transient-append-suffix 'magit-pull "-F"
     '("-U" "Unshallow" "--unshallow")))
 
+(use-package! agent-shell
+  :defer t
+  :config
+  (when my-wsl-p
+    (setq agent-shell-inhibit-system-sleep nil)))
+
 (defun johast-treeemacs-toggle()
   "If we're in main workspace just do it the doom way, i.e. add projects/perspectives
 as we go. But for other workspaces we don't want to pollute the setup and there we require

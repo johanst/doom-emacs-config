@@ -69,4 +69,13 @@ specific keys. nil means every key is accepted."
   (env-add-to-key-value-list-from-alist
    alist include-keys nil))
 
+(defconst my-wsl-p
+  (and (eq system-type 'gnu/linux)
+       (file-readable-p "/proc/sys/kernel/osrelease")
+       (with-temp-buffer
+         (insert-file-contents "/proc/sys/kernel/osrelease")
+         (let ((case-fold-search t))
+           (not (null (search-forward "microsoft" nil t))))))
+  "Whether Emacs is running under WSL.")
+
 (provide 'my-utils)

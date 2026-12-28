@@ -61,3 +61,6 @@
 (package! mcp)
 (package! gptel-aibo)
 ;; (package! plantuml-mode)
+(package! shell-maker)
+(package! acp)
+(package! agent-shell)
