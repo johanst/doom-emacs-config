@@ -176,7 +176,7 @@
   :after (gptel flycheck))
 
 (use-package! agent-shell
-  :commands agent-shell
+  :commands (agent-shell agent-shell-switch-buffer)
   :config
   ;; Reuse another window, or split if the source window is the only one.
   (setq agent-shell-display-action

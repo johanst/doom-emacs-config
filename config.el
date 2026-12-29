@@ -251,6 +251,9 @@ run `project-compile' with that command selected."
 (after! view
   (add-hook 'view-mode-hook #'johast-view-mode-save-restore-evil-state))
 
+(defvar-keymap my-agent-shell-map
+  :name "Agent Shell")
+
 (map!
  :desc "Quick goto anywhere" :n "U" #'evil-avy-goto-char-2
  :desc "Query replace" :vn "&" #'query-replace          ;; A whole lot easier than S-M-5 (%)
@@ -262,6 +265,7 @@ run `project-compile' with that command selected."
   :desc "Toggle skånska" :n "j" #'my-gptel-toggle-skånska)
  (:prefix-map ("j". "johast")
   :desc "Open agent shell" :n "a" #'my-agent-shell
+  :desc "Agent Shell" :n "A" my-agent-shell-map
   :desc "Project compile" :n "C" #'my-project-compile
   :desc "Project recompile" :n "c" #'project-recompile
   :desc "Rustic compile" :n "R" #'my-rustic-compile
@@ -279,6 +283,14 @@ run `project-compile' with that command selected."
   :desc "Treemacs focus" :n "p" #'treemacs-select-window
   :desc "View mode" :n "v" #'view-mode)
  )
+
+(map!
+ (:map my-agent-shell-map
+  :desc "List agent shells" "l" #'agent-shell-list-buffers
+  :desc "Create agent shell" "c" #'agent-shell-new-shell
+  :desc "Switch agent shell" "s" #'agent-shell-switch-buffer
+  :desc "Restore agent shells" "r" #'agent-shell-restore-all-sessions)
+ :desc "Agent Shell" "C-c A" my-agent-shell-map)
 
 (map!
  :desc "Relaunch debug session" "C-c d d" #'my-debug-run
