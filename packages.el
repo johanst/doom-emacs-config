@@ -56,8 +56,8 @@
 (package! nim-mode)
 (package! ace-window)
 (package! posframe) ;; For gptel-quick
-(package! plz)
-(package! minuet)
+;; (package! plz)
+;; (package! minuet)
 (package! mcp)
 (package! gptel-aibo)
 ;; (package! plantuml-mode)
