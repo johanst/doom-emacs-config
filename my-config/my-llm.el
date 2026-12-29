@@ -239,4 +239,97 @@
                 agent-shell-mode-hook)))
     (agent-shell-reload)))
 
+(defun my-agent-shell-opencode-post (program path data)
+  "Send DATA to OpenCode's local API at PATH using PROGRAM."
+  (with-temp-buffer
+    (unless (eq 0 (process-file program nil '(t t) nil
+                                "api" "--standalone" "POST" path "--data" data))
+      (user-error "OpenCode: %s" (string-trim (buffer-string))))
+    (goto-char (point-min))
+    (unless (eobp)
+      (json-parse-buffer :object-type 'alist))))
+
+(defun my-agent-shell-fork-opencode (program session-id directory)
+  "Fork OpenCode SESSION-ID and move the fork to DIRECTORY."
+  (let* ((path (concat "/api/session/" session-id "/fork"))
+         (result (my-agent-shell-opencode-post program path "{}"))
+         (fork-id (or (map-nested-elt result '(data id))
+                      (user-error "OpenCode did not return a fork ID"))))
+    ;; OpenCode's fork inherits the source directory.
+    (condition-case err
+        (my-agent-shell-opencode-post
+         program (concat "/api/session/" fork-id "/move")
+         (json-serialize `((directory . ,directory))))
+      (error (user-error "OpenCode fork %s was created but not moved: %s"
+                         fork-id (error-message-string err))))
+    fork-id))
+
+(defun my-agent-shell-fork-copilot (program session-id directory)
+  "Fork Copilot SESSION-ID and move the fork to DIRECTORY."
+  (require 'jsonrpc)
+  ;; Copilot supports forking over its SDK connection, not over ACP.
+  (let* ((name (generate-new-buffer-name "Copilot worktree fork"))
+         (process (make-process
+                   :name name :connection-type 'pipe :noquery t
+                   :command (list program "--headless" "--stdio" "--no-auto-update")
+                   :stderr (get-buffer-create (format "*%s stderr*" name))))
+         (connection (make-instance 'jsonrpc-process-connection
+                                    :name name :process process
+                                    :events-buffer-config '(:size 0))))
+    (unwind-protect
+        (let* ((result (jsonrpc-request connection 'sessions.fork
+                                        `(:sessionId ,session-id) :timeout 20))
+               (fork-id (or (plist-get result :sessionId)
+                            (user-error "Copilot did not return a fork ID")))
+               (params `(:sessionId ,fork-id :workingDirectory ,directory)))
+          (condition-case err
+              (progn
+                (jsonrpc-request connection 'session.resume params :timeout 20)
+                (jsonrpc-request connection 'session.metadata.setWorkingDirectory
+                                 params :timeout 20))
+            (error (user-error "Copilot fork %s was created but not moved: %s"
+                               fork-id (error-message-string err))))
+          fork-id)
+      (when (process-live-p process)
+        (process-send-eof process))
+      (jsonrpc-shutdown connection t))))
+
+(defun my-agent-shell-fork-here ()
+  "Fork a running OpenCode or Copilot session into this Git worktree."
+  (interactive)
+  (require 'agent-shell)
+  (require 'magit)
+  (let* ((directory (or (magit-toplevel) (user-error "Not in a Git worktree")))
+         (gitdir (magit-gitdir directory t))
+         (shells (seq-filter
+                  (lambda (shell)
+                    (with-current-buffer shell
+                      (and (agent-shell-session-id)
+                           (memq (map-elt (agent-shell-get-config shell) :identifier)
+                                 '(opencode copilot))
+                           (equal gitdir (magit-gitdir default-directory t)))))
+                  (agent-shell-buffers)))
+         (source (agent-shell--read-shell-buffer
+                  :prompt "Fork session here: "
+                  :buffers (or shells (user-error "No OpenCode or Copilot sessions in this repository"))))
+         (session-id (agent-shell-session-id :shell-buffer source))
+         (config (agent-shell-get-config source))
+         (backend (map-elt config :identifier))
+         (client (map-elt (buffer-local-value 'agent-shell--state source) :client))
+         (program (map-elt client :command))
+         (default-directory directory)
+         (process-environment (append (map-elt client :environment-variables)
+                                      process-environment)))
+    (unless (and (not (file-remote-p directory))
+                 (stringp program)
+                 (equal (file-name-base program) (symbol-name backend))
+                 (executable-find program))
+      (user-error "Fork session here needs a local %s CLI" backend))
+    (let ((fork-id (if (eq backend 'opencode)
+                       (my-agent-shell-fork-opencode program session-id directory)
+                     (my-agent-shell-fork-copilot program session-id directory))))
+      (agent-shell--start :config config :cwd directory :session-id fork-id
+                          :launch-cookie (agent-shell-launch-cookie source)
+                          :session-strategy 'new :new-session t))))
+
 (provide 'my-llm)

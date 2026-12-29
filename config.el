@@ -289,6 +289,7 @@ run `project-compile' with that command selected."
   :desc "List agent shells" "l" #'agent-shell-list-buffers
   :desc "Create agent shell" "c" #'agent-shell-new-shell
   :desc "Switch agent shell" "s" #'agent-shell-switch-buffer
+  :desc "Fork session here" "f" #'my-agent-shell-fork-here
   :desc "Full history reload" "r" #'my-agent-shell-reload-full-history)
  :desc "Agent Shell" "C-c A" my-agent-shell-map)
 
