@@ -305,6 +305,7 @@ run `project-compile' with that command selected."
  ;; "C-c C C" is left for site-specific stuff in my-confidential
  :desc "Select & run project compile task" "C-c C J" #'my-project-compile
  :desc "Open agent shell" "C-c a" #'my-agent-shell
+ :desc "New worktree" "C-c w" #'my-create-worktree
  :desc "gptel aibo" "C-c i" #'gptel-aibo-summon ;; i is for inline
  :desc "gptel aibo summon" "C-c I" #'gptel-aibo ;; i is for inline
  :desc "gptel chat" "C-c l" #'gptel ;; l is for LLM...

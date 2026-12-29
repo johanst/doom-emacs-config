@@ -78,4 +78,28 @@ specific keys. nil means every key is accepted."
            (not (null (search-forward "microsoft" nil t))))))
   "Whether Emacs is running under WSL.")
 
+(defvar my-worktree-setup-hook nil
+  "Hook run in the new worktree's Dired buffer after creation.")
+
+(defun my-create-worktree ()
+  "Create a Git worktree under <main-worktree>.worktrees and open it."
+  (interactive)
+  (require 'magit)
+  (let ((main (car (magit-list-worktrees))))
+    (unless (and main (not (nth 3 main)))
+      (user-error "No main Git worktree found"))
+    (let* ((parent (concat (directory-file-name (car main)) ".worktrees"))
+           (name (string-trim
+                  (read-string (format "Worktree name in %s: "
+                                       (abbreviate-file-name parent))))))
+      (when (or (member name '("" "." ".."))
+                (string-match-p "[/\\\\]" name))
+        (user-error "Enter a worktree name, not a path"))
+      (let ((directory (file-name-concat parent name)))
+        (when (or (file-exists-p directory) (file-symlink-p directory))
+          (user-error "Worktree path already exists: %s" directory))
+        (let ((buffer (vc-add-working-tree 'Git directory)))
+          (with-current-buffer buffer
+            (run-hooks 'my-worktree-setup-hook)))))))
+
 (provide 'my-utils)
