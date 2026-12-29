@@ -175,4 +175,30 @@
 (use-package! gptel-aibo
   :after (gptel flycheck))
 
+(use-package! agent-shell
+  :commands agent-shell
+  :config
+  ;; Reuse another window, or split if the source window is the only one.
+  (setq agent-shell-display-action
+        '(display-buffer-use-least-recent-window (window-min-width . 0)))
+  (when my-wsl-p
+    (setq agent-shell-inhibit-system-sleep nil)))
+
+(defun my-agent-shell (arg)
+  "Run `agent-shell' with ARG and refocus a source window when hiding it."
+  (interactive "P")
+  (let ((window (selected-window))
+        (buffer (current-buffer))
+        (in-agent-shell (derived-mode-p 'agent-shell-mode
+                                        'agent-shell-viewport-view-mode
+                                        'agent-shell-viewport-edit-mode)))
+    (agent-shell arg)
+    ;; Hiding a shell can leave focus in its pane if there is no recorded origin.
+    (when (and (not arg)
+               in-agent-shell
+               (eq (selected-window) window)
+               (not (eq (window-buffer window) buffer)))
+      (when-let* ((other-window (get-mru-window nil nil t t)))
+        (select-window other-window)))))
+
 (provide 'my-llm)

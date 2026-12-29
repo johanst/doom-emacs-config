@@ -203,12 +203,6 @@ whatever debugger was used")
   (transient-append-suffix 'magit-pull "-F"
     '("-U" "Unshallow" "--unshallow")))
 
-(use-package! agent-shell
-  :defer t
-  :config
-  (when my-wsl-p
-    (setq agent-shell-inhibit-system-sleep nil)))
-
 (defun johast-treeemacs-toggle()
   "If we're in main workspace just do it the doom way, i.e. add projects/perspectives
 as we go. But for other workspaces we don't want to pollute the setup and there we require
@@ -267,6 +261,7 @@ run `project-compile' with that command selected."
  (:prefix "t"
   :desc "Toggle skånska" :n "j" #'my-gptel-toggle-skånska)
  (:prefix-map ("j". "johast")
+  :desc "Open agent shell" :n "a" #'my-agent-shell
   :desc "Project compile" :n "C" #'my-project-compile
   :desc "Project recompile" :n "c" #'project-recompile
   :desc "Rustic compile" :n "R" #'my-rustic-compile
@@ -297,6 +292,7 @@ run `project-compile' with that command selected."
  :desc "Recompile" "C-c c" #'recompile
  ;; "C-c C C" is left for site-specific stuff in my-confidential
  :desc "Select & run project compile task" "C-c C J" #'my-project-compile
+ :desc "Open agent shell" "C-c a" #'my-agent-shell
  :desc "gptel aibo" "C-c i" #'gptel-aibo-summon ;; i is for inline
  :desc "gptel aibo summon" "C-c I" #'gptel-aibo ;; i is for inline
  :desc "gptel chat" "C-c l" #'gptel ;; l is for LLM...
