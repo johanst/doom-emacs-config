@@ -201,4 +201,42 @@
       (when-let* ((other-window (get-mru-window nil nil t t)))
         (select-window other-window)))))
 
+(defvar agent-shell--state)
+(defvar agent-shell-mode-hook)
+(defvar agent-shell-session-restore-verbosity)
+
+(defun my-agent-shell-reload-full-history ()
+  "Reload the current Agent Shell session with full history once."
+  (interactive)
+  (require 'agent-shell)
+  (let* ((shell (or (agent-shell--current-shell)
+                    (user-error "Not in a shell or viewport buffer")))
+         (session-id
+          (or (agent-shell-session-id :shell-buffer shell)
+              (map-elt (buffer-local-value 'agent-shell--state shell)
+                       :resume-session-id)
+              (user-error "No active session to reload")))
+         (agent-shell-mode-hook
+          (cons (lambda ()
+                  (when (equal session-id
+                               (map-elt agent-shell--state :resume-session-id))
+                    ;; Replay happens asynchronously in the replacement buffer.
+                    (let ((previous-local
+                           (local-variable-p 'agent-shell-session-restore-verbosity))
+                          (previous-value agent-shell-session-restore-verbosity)
+                          subscription)
+                      (setq-local agent-shell-session-restore-verbosity 'full)
+                      (setq subscription
+                            (agent-shell-subscribe-to
+                             :shell-buffer (current-buffer)
+                             :event 'init-finished
+                             :on-event
+                             (lambda (_event)
+                               (if previous-local
+                                   (setq-local agent-shell-session-restore-verbosity previous-value)
+                                 (kill-local-variable 'agent-shell-session-restore-verbosity))
+                               (agent-shell-unsubscribe :subscription subscription)))))))
+                agent-shell-mode-hook)))
+    (agent-shell-reload)))
+
 (provide 'my-llm)

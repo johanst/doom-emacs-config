@@ -13,8 +13,9 @@ the relevant `my-config/` file; Agent Shell and GPTel logic belong in
   a dependency. If asked to comment out a feature, preserve it in comments and
   check which package declarations and helpers are used only by that feature.
 - Put new personal Evil leader bindings under `SPC j`. Leave other top-level
-  leader keys available for Doom. Use `map!` with clear `:desc` labels, check
-  for conflicts, and share a keymap when two prefixes expose the same commands.
+  leader keys available for Doom. Keep `map!` `:desc` labels short and put the
+  distinguishing words first because which-key crops long labels. Check for
+  conflicts, and share a keymap when two prefixes expose the same commands.
 - Keep source visible when opening Agent Shell. Reuse another window when
   possible; split if necessary. Hiding the shell should return focus to the
   source so reopening doesn't swap panes.
