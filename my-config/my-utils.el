@@ -102,4 +102,116 @@ specific keys. nil means every key is accepted."
           (with-current-buffer buffer
             (run-hooks 'my-worktree-setup-hook)))))))
 
+(defun my-worktree-buffers (directory)
+  "Return the live file and non-file buffers belonging to DIRECTORY."
+  (let ((fallback (when-let* ((name (bound-and-true-p doom-fallback-buffer-name)))
+                    (get-buffer name))))
+    (seq-filter
+     (lambda (buffer)
+       ;; Shared UI buffers can inherit the last project's directory.
+       (unless (or (eq buffer fallback) (minibufferp buffer))
+         (with-current-buffer (or (buffer-base-buffer buffer) buffer)
+           (when-let* ((path (or buffer-file-name default-directory)))
+             (and (equal (file-remote-p path) (file-remote-p directory))
+                  (or (string-prefix-p directory (expand-file-name path))
+                      (file-in-directory-p path directory)))))))
+     (buffer-list))))
+
+(defun my-worktree-git (directory &rest args)
+  "Run Git with ARGS in DIRECTORY, returning output or reporting an error."
+  (let ((default-directory directory))
+    (with-temp-buffer
+      (unless (eq 0 (apply #'magit-process-git '(t t) args))
+        (user-error "Git: %s" (string-trim (buffer-string))))
+      (buffer-string))))
+
+(defun my-delete-worktree ()
+  "Confirm and delete the current linked worktree and its local branch.
+Warn about unsaved buffers, uncommitted work, and commits not in the
+primary checkout."
+  (interactive)
+  (require 'magit)
+  (require 'project)
+  (let* ((directory (or (magit-toplevel) (user-error "Not in a Git worktree")))
+         (worktrees (magit-list-worktrees))
+         (primary (caar worktrees))
+         (worktree (seq-find (lambda (entry)
+                               (file-equal-p (car entry) directory))
+                             (cdr worktrees))))
+    (unless (and worktree primary (not (nth 3 (car worktrees))))
+      (user-error "Only linked worktrees with a primary checkout can be deleted"))
+    (when (nth 5 worktree)
+      (user-error "Worktree is locked: %s" directory))
+    (when (seq-some (lambda (entry)
+                      (and (not (eq entry worktree))
+                           (file-in-directory-p (car entry) directory)))
+                    worktrees)
+      (user-error "Another worktree is inside %s" directory))
+    (let* ((status-args '("status" "--porcelain=v1" "-z" "--untracked-files=all"))
+           (status (apply #'my-worktree-git directory status-args))
+           (dirty (not (string-empty-p status)))
+           (head (or (magit-rev-parse-safe "HEAD") (user-error "No worktree HEAD")))
+           (branch (magit-get-current-branch))
+           (primary-directory (file-name-as-directory primary))
+           (base (let ((default-directory primary-directory))
+                   (magit-rev-parse-safe "HEAD")))
+           (base-name (let ((default-directory primary-directory))
+                        (or (magit-get-current-branch) "the primary checkout")))
+           (buffers (my-worktree-buffers directory))
+           (shells (seq-filter (lambda (buffer)
+                                 (with-current-buffer buffer
+                                   (derived-mode-p 'agent-shell-mode)))
+                               buffers))
+           (unsaved (seq-count (lambda (buffer)
+                                 (with-current-buffer buffer
+                                   (and buffer-file-name (buffer-modified-p))))
+                               buffers)))
+      (when (and branch (seq-some (lambda (entry)
+                                    (and (not (eq entry worktree))
+                                         (equal branch (nth 2 entry))))
+                                  worktrees))
+        (user-error "Branch %s is also checked out in another worktree" branch))
+      (unless (yes-or-no-p
+               (concat (format "Delete worktree %s%s?\n"
+                               (abbreviate-file-name directory)
+                               (if branch (format " and local branch %s" branch) ""))
+                       (when dirty "Uncommitted or untracked files will be lost.\n")
+                       (when (or (not base) (not (magit-rev-ancestor-p head base)))
+                         (format "This checkout has commits not in %s.\n" base-name))
+                       (when (> unsaved 0)
+                         (format "%d file buffer(s) have unsaved edits.\n" unsaved))
+                       (when shells "Agent Shell sessions will close, including unsent prompts.\n")))
+        (user-error "Worktree deletion cancelled"))
+      ;; Let Agent Shell close its own viewports and diffs before other buffers.
+      (dolist (buffer (append shells buffers))
+        (when (buffer-live-p buffer)
+          (kill-buffer buffer)
+          (when (buffer-live-p buffer)
+            (user-error "Worktree kept: could not close %s (%s)"
+                        (buffer-name buffer)
+                        (buffer-local-value 'major-mode buffer)))))
+      (unless (and (let ((default-directory directory))
+                     (and (equal head (magit-rev-parse-safe "HEAD"))
+                          (equal branch (magit-get-current-branch))))
+                   (equal base (let ((default-directory primary-directory))
+                                 (magit-rev-parse-safe "HEAD")))
+                   (equal status (apply #'my-worktree-git directory status-args))
+                   (not (my-worktree-buffers directory)))
+        (user-error "Worktree or its buffers changed; review before trying again"))
+      (apply #'my-worktree-git primary-directory "worktree" "remove"
+             (append (when dirty '("--force")) (list "--" (file-local-name directory))))
+      (unwind-protect
+          (when branch
+            (let ((default-directory primary-directory))
+              (unless (equal head (magit-rev-parse-safe (concat "refs/heads/" branch)))
+                (user-error "Worktree removed, but branch %s no longer points at the confirmed commit"
+                            branch))
+              (condition-case err
+                  ;; Ancestry was checked against the primary checkout above.
+                  (my-worktree-git primary-directory "branch" "-D" "--" branch)
+                (user-error (user-error "Worktree removed, but branch %s was not deleted: %s"
+                                        branch (error-message-string err))))))
+        (project-forget-project directory)
+        (dired primary-directory)))))
+
 (provide 'my-utils)
