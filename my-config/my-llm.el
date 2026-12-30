@@ -130,9 +130,10 @@ when none match."
            (models (my-gptel--chatgpt-models backend))
            (default (my-gptel--chatgpt-default-model models)))
       (when models
-        (setf (gptel-backend-models backend)
-              (gptel--process-models
-               (mapcar #'my-gptel--chatgpt-model-spec models))))
+        (setq backend
+              (gptel-make-openai-oauth
+               "ChatGPT"
+               :models (mapcar #'my-gptel--chatgpt-model-spec models))))
       (setq-default gptel-backend backend
                     gptel-model (if default
                                     (intern (plist-get default :slug))
