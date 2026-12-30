@@ -175,12 +175,37 @@
 (use-package! gptel-aibo
   :after (gptel flycheck))
 
+(defun my-agent-shell-fit-output (buffer)
+  "Fill BUFFER's windows that are still following the live prompt."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (and (derived-mode-p 'agent-shell-mode)
+                 comint-scroll-show-maximum-output)
+        (save-restriction
+          (widen)
+          (let* ((prompt (car comint-last-prompt))
+                 (prompt-start (or (and (markerp prompt) (marker-position prompt))
+                                   (point-max))))
+            (dolist (window (get-buffer-window-list buffer nil t))
+              (when (and (>= (window-point window) prompt-start)
+                         (pos-visible-in-window-p (point-max) window))
+                (with-selected-window window
+                  (save-excursion
+                    (comint-show-maximum-output)))))))))))
+
+(defun my-agent-shell-schedule-fit-output ()
+  "Refit the visible Agent Shell output after the turn's layout settles."
+  (when (derived-mode-p 'agent-shell-mode)
+    ;; Agent Shell's chat labels are also redrawn on a zero-delay timer.
+    (run-at-time 0 nil #'my-agent-shell-fit-output (current-buffer))))
+
 (use-package! agent-shell
   :commands (agent-shell agent-shell-switch-buffer)
   :config
   ;; Reuse another window, or split if the source window is the only one.
   (setq agent-shell-display-action
         '(display-buffer-use-least-recent-window (window-min-width . 0)))
+  (add-hook 'shell-maker-finish-output-hook #'my-agent-shell-schedule-fit-output 90)
   (when my-wsl-p
     (setq agent-shell-inhibit-system-sleep nil)))
 
