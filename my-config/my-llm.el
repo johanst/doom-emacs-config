@@ -1,13 +1,26 @@
 ;;; my-config/my-llm.el -*- lexical-binding: t; -*-
+(require 'cl-lib)
+(require 'seq)
 (require 'doom-lib)
 
-(declare-function gptel-make-anthropic gptel)
 (declare-function gptel-make-gh-copilot gptel)
+(declare-function gptel-make-openai-oauth gptel-openai-oauth)
+(declare-function gptel--openai-oauth-header "gptel-openai-oauth")
+(declare-function gptel--process-models "gptel-request")
+(declare-function gptel--json-read "gptel-request")
+(declare-function url-retrieve-synchronously "url")
+(defvar gptel-backend)
 (defvar gptel-org-branching-context)
+(defvar gptel--openai-media-mime-types)
+(defvar gptel--openai-oauth-token-file)
+(defvar url-http-end-of-headers)
+(defvar url-http-response-status)
+(defvar url-mime-accept-string)
+(defvar url-request-extra-headers)
+(defvar url-request-method)
 
 (declare-function gptel-quick gptel-quick)
 (defvar gptel-quick-use-context)
-(defvar gptel-quick-system-message)
 
 ;; (declare-function minuet-set-optional-options minuet)
 
@@ -27,45 +40,100 @@
    gptel-model 'gpt-4.1
    gptel-backend (my-gptel-backend-copilot)))
 
+(defconst my-gptel-openai-oauth-client-version "0.180.0"
+  "Codex client version used to query available ChatGPT models.")
+
+(defcustom my-gptel-chatgpt-model-preference '("-luna\\'" "-sol\\'")
+  "Regexps used to choose the default ChatGPT model, in priority order.
+The account's models are listed newest first, so the first match among
+models matching an earlier regexp wins.  Fall back to the first model
+when none match."
+  :type '(repeat regexp)
+  :group 'gptel)
+
+(defun my-gptel--chatgpt-models (backend)
+  "Return models available to ChatGPT OAuth BACKEND, in priority order."
+  (when (and gptel--openai-oauth-token-file
+             (file-exists-p gptel--openai-oauth-token-file))
+    (condition-case nil
+        (let* ((gptel-backend backend)
+               (headers (gptel--openai-oauth-header nil))
+               (url (format "%s://%s/backend-api/codex/models?client_version=%s"
+                            (gptel-backend-protocol backend)
+                            (gptel-backend-host backend)
+                            my-gptel-openai-oauth-client-version))
+               (url-request-method "GET")
+               (url-request-extra-headers
+                `(("content-type" . "application/json") ,@headers))
+               (url-mime-accept-string "application/json")
+               (buffer (url-retrieve-synchronously url 'silent nil 5)))
+          (when (buffer-live-p buffer)
+            (unwind-protect
+                (with-current-buffer buffer
+                  (when (and url-http-end-of-headers
+                             (equal url-http-response-status 200))
+                    (goto-char url-http-end-of-headers)
+                    (let ((models
+                           (append
+                            (plist-get (gptel--json-read) :models)
+                            nil)))
+                      (sort
+                       (cl-loop
+                        for model in models
+                        when (and (equal (plist-get model :visibility) "list")
+                                  (eq t (plist-get model :supported_in_api)))
+                        collect model)
+                       (lambda (a b)
+                         (< (or (plist-get a :priority) most-positive-fixnum)
+                            (or (plist-get b :priority) most-positive-fixnum)))))))
+              (when (buffer-live-p buffer)
+                (kill-buffer buffer)))))
+      (error nil))))
+
+(defun my-gptel--chatgpt-model-spec (model)
+  "Convert ChatGPT API MODEL metadata to a GPTel model specification."
+  (let* ((slug (intern (plist-get model :slug)))
+         (media (member "image"
+                        (append (plist-get model :input_modalities) nil))))
+    (list slug
+          :description (plist-get model :display_name)
+          :capabilities (if media
+                            '(media tool-use json url responses-api)
+                          '(tool-use json url responses-api))
+          :mime-types (and media gptel--openai-media-mime-types))))
+
+(defun my-gptel--chatgpt-default-model (models)
+  "Return the preferred default model from ChatGPT MODELS."
+  (or (seq-some
+       (lambda (pattern)
+         (seq-find (lambda (model)
+                     (string-match-p
+                      pattern (or (plist-get model :slug) "")))
+                   models))
+       my-gptel-chatgpt-model-preference)
+      (car models)))
+
+(defun my-gptel-default-to-chatgpt ()
+  "Use ChatGPT OAuth if no GPTel backend has been selected."
+  (unless (default-value 'gptel-backend)
+    (require 'gptel-openai-oauth)
+    (let* ((backend (gptel-make-openai-oauth "ChatGPT"))
+           (models (my-gptel--chatgpt-models backend))
+           (default (my-gptel--chatgpt-default-model models)))
+      (when models
+        (setf (gptel-backend-models backend)
+              (gptel--process-models
+               (mapcar #'my-gptel--chatgpt-model-spec models))))
+      (setq-default gptel-backend backend
+                    gptel-model (if default
+                                    (intern (plist-get default :slug))
+                                  (car (gptel-backend-models backend)))))))
+
 (after! gptel
-  (require 'gptel-integrations) ;; for mcp
-  (use-package! mcp
-    ;; Don't defer as then tools are not available from gptel until we explicitly call
-    ;; something from mcp.
-    ;;
-    ;;:defer t
-    )
-  (setq mcp-hub-servers
-        `(("filesystem" . (:command "npx"
-                           :args
-                           ("-y" "@modelcontextprotocol/server-filesystem" "~/mcp-testing")))))
-  (setq
-   gptel-default-mode 'org-mode
-   gptel-org-branching-context t
-   )
-  (my-gptel-use-copilot)
+  (require 'gptel-integrations)
+  (setq gptel-org-branching-context t)
   (setf (alist-get 'org-mode gptel-prompt-prefix-alist) "@user\n")
-  (setf (alist-get 'org-mode gptel-response-prefix-alist) "@assistant\n")
-  )
-
-(defvar my-gptel-backend-claude nil)
-
-(defun my-gptel-backend-claude()
-  "Return the GPTel backend for Claude endpoint."
-  (interactive)
-  (or my-gptel-backend-claude
-      (setq my-gptel-backend-claude
-            (gptel-make-anthropic "Claude"
-              :stream t
-              :key (nth 0 (process-lines "pass" "show" "anthropic/apikey"))))))
-
-(defun my-gptel-use-claude ()
-  "Use claude as the backend for gptel."
-  (interactive)
-  (require 'gptel)
-  (setq
-   gptel-model 'claude-3-5-sonnet-20241022
-   gptel-backend (my-gptel-backend-claude)))
+  (setf (alist-get 'org-mode gptel-response-prefix-alist) "@assistant\n"))
 
 (defun my-gptel-quick-toggle-context ()
   (interactive)
@@ -81,43 +149,8 @@
         (call-interactively #'gptel-quick)
       (setq gptel-quick-use-context old-context))))
 
-(defvar my-gptel-default-quick-system-message nil
-  "A variable that holds the default system message from gptel.")
-
-(defvar my-gptel-skånska-quick-system-message
-  (lambda (count)
-    (concat (format "Explain in %d words or fewer. " count )
-            "Use swedish colloquial language and spelling with accent skånska. "
-            "Try to use as much skånska as possible without losing clarity."))
-  "A variable that holds the skånska system message from gptel.")
-
-(defvar my-gptel-skånska nil
-  "Whether gptel should talk skånska.")
-
-(defun my-gptel-toggle-skånska ()
-    "Toggle skånska"
-    (interactive)
-    (if my-gptel-skånska
-        (progn
-          (setq my-gptel-skånska nil)
-          (message "Being international now.")
-          (when my-gptel-default-quick-system-message
-            (setq gptel-quick-system-message my-gptel-default-quick-system-message)))
-      (progn
-          (setq my-gptel-skånska t)
-          (message "Förklarar nu på redig skånska.")
-          (when my-gptel-default-quick-system-message
-            (setq gptel-quick-system-message my-gptel-skånska-quick-system-message)))))
-
 (after! gptel-quick
-  (setq
-   gptel-quick-timeout 120 ;; 2 minutes, but why would i ever want a timeout ?
-   ;; gptel-quick-word-count 30 ;; I would rarely want less than 30 words in an explanation
-   my-gptel-default-quick-system-message gptel-quick-system-message
-   )
-  (when my-gptel-skånska
-    (setq gptel-quick-system-message my-gptel-skånska-quick-system-message))
-  )
+  (setq gptel-quick-timeout 120))
 
 ;; (defun my-mistral-endpoint-set-default ()
 ;;   "Set the mistral endpoint to the default mistral cloud hosted endpoint.

@@ -104,6 +104,11 @@ whatever debugger was used")
     (add-load-path! "my-confidential")
     (require 'my-confidential)))
 
+;; TODO: Verify at work that my-confidential selects the company backend and
+;; model before this fallback, and that its credentials resolve through pass.
+(after! gptel
+  (my-gptel-default-to-chatgpt))
+
 (setq doom-leader-alt-key "M-j")
 (setq doom-localleader-alt-key "M-j m")
 
@@ -264,8 +269,6 @@ run `project-compile' with that command selected."
  :leader
  (:prefix "c"
   :desc "Toggle inlay hints" :n "h" #'eglot-inlay-hints-mode)
- (:prefix "t"
-  :desc "Toggle skånska" :n "j" #'my-gptel-toggle-skånska)
  (:prefix-map ("j". "johast")
   :desc "Agent Shell" :n "a" my-agent-shell-navigation-map
   :desc "Agent Shell" :n "A" my-agent-shell-map
