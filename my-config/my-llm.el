@@ -172,9 +172,6 @@
 ;;   (minuet-set-optional-options minuet-codestral-options :temperature 0)
 ;;   )
 
-(use-package! gptel-aibo
-  :after (gptel flycheck))
-
 (defun my-agent-shell-fit-output (buffer)
   "Fill BUFFER's windows that are still following the live prompt."
   (when (buffer-live-p buffer)

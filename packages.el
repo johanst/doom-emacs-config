@@ -59,7 +59,6 @@
 ;; (package! plz)
 ;; (package! minuet)
 (package! mcp)
-(package! gptel-aibo)
 ;; (package! plantuml-mode)
 (package! shell-maker)
 (package! acp)
