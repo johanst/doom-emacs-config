@@ -1,6 +1,8 @@
 ;;; my-config/my-llm.el -*- lexical-binding: t; -*-
 (require 'cl-lib)
 (require 'seq)
+(require 'subr-x)
+(require 'url-util)
 (require 'doom-lib)
 
 (declare-function gptel-make-gh-copilot gptel)
@@ -9,6 +11,13 @@
 (declare-function gptel--process-models "gptel-request")
 (declare-function gptel--json-read "gptel-request")
 (declare-function url-retrieve-synchronously "url")
+(declare-function agent-shell--shell-buffer "agent-shell")
+(declare-function agent-shell--get-files-context "agent-shell")
+(declare-function agent-shell--save-clipboard-image "agent-shell")
+(declare-function agent-shell--dot-subdir "agent-shell")
+(declare-function agent-shell-cwd "agent-shell")
+(declare-function agent-shell-insert "agent-shell")
+(declare-function agent-shell-yank-dwim "agent-shell")
 (defvar gptel-backend)
 (defvar gptel-org-branching-context)
 (defvar gptel--openai-media-mime-types)
@@ -229,6 +238,323 @@ when none match."
     ;; Agent Shell's chat labels are also redrawn on a zero-delay timer.
     (run-at-time 0 nil #'my-agent-shell-fit-output (current-buffer))))
 
+(defun my-agent-shell--valid-png-p (file)
+  "Return non-nil if FILE is a nonempty PNG image."
+  (and (file-exists-p file)
+       (>= (or (file-attribute-size (file-attributes file)) 0) 8)
+       (with-temp-buffer
+         (set-buffer-multibyte nil)
+         (insert-file-contents-literally file nil 0 8)
+         (equal (buffer-string)
+                (unibyte-string 137 80 78 71 13 10 26 10)))))
+
+(defun my-agent-shell-save-windows-clipboard-image (file)
+  "Write the Windows clipboard image to FILE as PNG from WSL."
+  (when (file-exists-p file)
+    (delete-file file))
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    ;; Stream the PNG instead of asking Windows to write a WSL pathname.
+    (let ((status
+           (call-process
+            "powershell.exe" nil '(t nil) nil
+            "-NoLogo" "-NoProfile" "-NonInteractive" "-STA" "-Command"
+            (concat "$ErrorActionPreference = 'Stop'; "
+                    "Add-Type -AssemblyName System.Windows.Forms; "
+                    "Add-Type -AssemblyName System.Drawing; "
+                    "$image = $null; "
+                    "try { "
+                    "$image = Get-Clipboard -Format Image; "
+                    "if ($null -eq $image) { "
+                    "$extensions = @('.png','.jpg','.jpeg','.jpe','.jfif',"
+                    "'.gif','.bmp','.dib','.tif','.tiff','.ico','.wmf','.emf'); "
+                    "$files = Get-Clipboard -Format FileDropList "
+                    "-ErrorAction SilentlyContinue; "
+                    "foreach ($file in $files) { "
+                    "$path = if ($file -is [System.IO.FileSystemInfo]) "
+                    "{ $file.FullName } else { [string]$file }; "
+                    "if ($path -and [System.IO.File]::Exists($path) -and "
+                    "($extensions -contains "
+                    "[System.IO.Path]::GetExtension($path).ToLowerInvariant())) { "
+                    "try { $image = [System.Drawing.Image]::FromFile($path); break } "
+                    "catch { $image = $null } } } }; "
+                    "if ($null -eq $image) { exit 3 }; "
+                    "$stream = New-Object System.IO.MemoryStream; "
+                    "try { "
+                    "$image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); "
+                    "[Console]::Write([Convert]::ToBase64String($stream.ToArray())) "
+                    "} finally { $stream.Dispose() } "
+                    "} finally { if ($null -ne $image) { $image.Dispose() } }"))))
+      (cond ((eq status 3)
+             (user-error "No image or image file on the Windows clipboard"))
+            ((not (eq status 0))
+             (user-error "Could not read the Windows clipboard (%s)" status)))
+      (base64-decode-region (point-min) (point-max))
+      (let ((end (+ (point-min) 8)))
+        (unless (and (<= end (point-max))
+                     (equal (buffer-substring-no-properties (point-min) end)
+                            (unibyte-string 137 80 78 71 13 10 26 10)))
+          (user-error "The Windows clipboard image could not be decoded as PNG")))
+      (let ((coding-system-for-write 'no-conversion))
+        (write-region (point-min) (point-max) file nil 'silent)))))
+
+(defun my-agent-shell-save-wsl-clipboard-image (file)
+  "Save a clipboard image to FILE, falling back to the Windows clipboard."
+  (when (file-exists-p file)
+    (delete-file file))
+  (let ((saved
+         (seq-some
+          (lambda (handler)
+            (let ((command (map-elt handler :command))
+                  (save (map-elt handler :save)))
+              (when (and command save
+                         (not (eq save #'my-agent-shell-save-wsl-clipboard-image))
+                         (executable-find command))
+                (when (file-exists-p file)
+                  (delete-file file))
+                (when (and (ignore-errors (funcall save file) t)
+                           (my-agent-shell--valid-png-p file))
+                  t))))
+          agent-shell-clipboard-image-handlers)))
+    (unless saved
+      (my-agent-shell-save-windows-clipboard-image file))))
+
+(defun my-agent-shell--windows-clipboard-files ()
+  "Return readable WSL paths for files copied to the Windows clipboard."
+  (when (and (executable-find "powershell.exe")
+             (executable-find "wslpath"))
+    (let ((coding-system-for-read 'utf-8))
+      (with-temp-buffer
+        (when (eq 0
+                  (call-process
+                   "powershell.exe" nil '(t nil) nil
+                   "-NoLogo" "-NoProfile" "-NonInteractive" "-STA" "-Command"
+                   (concat "$ErrorActionPreference = 'Ignore'; "
+                           "$files = Get-Clipboard -Format FileDropList; "
+                           "foreach ($file in $files) { "
+                           "$path = if ($file -is [System.IO.FileSystemInfo]) "
+                           "{ $file.FullName } else { [string]$file }; "
+                           "if ($path -and [System.IO.File]::Exists($path)) { "
+                           "$bytes = [System.Text.Encoding]::UTF8.GetBytes($path); "
+                           "[Console]::WriteLine([Convert]::ToBase64String($bytes)) } }")))
+          (delq nil
+                (mapcar
+                 (lambda (encoded)
+                   (let* ((coding-system-for-read 'utf-8)
+                          (windows-path
+                           (decode-coding-string
+                            (base64-decode-string encoded) 'utf-8))
+                          (wsl-path
+                           (with-temp-buffer
+                             (when (eq 0
+                                       (call-process
+                                        "wslpath" nil '(t nil) nil
+                                        "-u" windows-path))
+                               (string-trim (buffer-string))))))
+                     (and wsl-path
+                          (file-regular-p wsl-path)
+                          (file-readable-p wsl-path)
+                          wsl-path)))
+                 (split-string (buffer-string) "[\r\n]+" t))))))))
+
+(defun my-agent-shell--clipboard-command-output (program args)
+  "Return stdout from PROGRAM invoked with ARGS as unibyte string, or nil."
+  (when (executable-find program)
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (let ((coding-system-for-read 'binary))
+        (when (eq 0
+                  (apply #'call-process program nil '(t nil) nil args))
+          (buffer-string))))))
+
+(defun my-agent-shell--clipboard-text-output (program args)
+  "Return nonempty UTF-8 stdout from PROGRAM with ARGS, or nil."
+  (when-let* ((bytes (my-agent-shell--clipboard-command-output program args))
+              (text (string-trim (decode-coding-string bytes 'utf-8))))
+    (unless (string-empty-p text)
+      text)))
+
+(defun my-agent-shell--linux-clipboard-readers ()
+  "Return clipboard readers for active Wayland and X11 sessions."
+  (append
+   (when (and (getenv "WAYLAND_DISPLAY")
+              (executable-find "wl-paste"))
+     (list (lambda (type)
+             (my-agent-shell--clipboard-command-output
+              "wl-paste" (list "--type" type)))))
+   (when (and (getenv "DISPLAY")
+              (executable-find "xclip"))
+     (list (lambda (type)
+             (my-agent-shell--clipboard-command-output
+              "xclip" (list "-selection" "clipboard"
+                            "-t" type "-o")))))))
+
+(defun my-agent-shell--linux-clipboard-types ()
+  "Return clipboard target types advertised by Wayland or X11."
+  (append
+   (when (and (getenv "WAYLAND_DISPLAY")
+              (executable-find "wl-paste"))
+     (split-string
+      (or (my-agent-shell--clipboard-command-output
+           "wl-paste" '("--list-types"))
+          "")
+      "[\r\n]+" t))
+   (when (and (getenv "DISPLAY")
+              (executable-find "xclip"))
+     (split-string
+      (or (my-agent-shell--clipboard-command-output
+           "xclip" '("-selection" "clipboard"
+                     "-t" "TARGETS" "-o"))
+          "")
+      "[\r\n]+" t))))
+
+(defun my-agent-shell--valid-png-bytes-p (bytes)
+  "Return non-nil if BYTES starts with a PNG signature."
+  (and (stringp bytes)
+       (>= (length bytes) 8)
+       (string-prefix-p
+        (unibyte-string 137 80 78 71 13 10 26 10) bytes)))
+
+(defun my-agent-shell--write-png-bytes (bytes file)
+  "Write PNG BYTES to FILE.  Return non-nil on success."
+  (when (my-agent-shell--valid-png-bytes-p bytes)
+    (let ((coding-system-for-write 'no-conversion))
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert bytes)
+        (write-region (point-min) (point-max) file nil 'silent)))
+    t))
+
+(defun my-agent-shell--convert-image-bytes (bytes type file)
+  "Convert image BYTES of MIME TYPE to PNG at FILE using ImageMagick."
+  (when (and (stringp bytes)
+             (string-prefix-p "image/" type))
+    (when-let* ((converter (or (executable-find "magick")
+                               (executable-find "convert")))
+                (extension (car (last (split-string type "/"))))
+                (raw (make-temp-file
+                      "my-clipboard-image-" nil (concat "." extension))))
+      (unwind-protect
+          (progn
+            (let ((coding-system-for-write 'no-conversion))
+              (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert bytes)
+                (write-region (point-min) (point-max) raw nil 'silent)))
+            (when (eq 0 (call-process converter nil nil nil raw file))
+              (my-agent-shell--valid-png-p file)))
+        (when (file-exists-p raw)
+          (delete-file raw))))))
+
+(defun my-agent-shell-save-linux-clipboard-image (file)
+  "Save the Linux clipboard image to FILE as PNG."
+  (when (file-exists-p file)
+    (delete-file file))
+  (let* ((readers (my-agent-shell--linux-clipboard-readers))
+         (types (my-agent-shell--linux-clipboard-types))
+         (saved
+          (or (cl-loop for reader in readers
+                       for output = (funcall reader "image/png")
+                       when (and output
+                                 (my-agent-shell--write-png-bytes output file))
+                       return t)
+              (let ((type (seq-find
+                           (lambda (target)
+                             (and (string-prefix-p "image/" target)
+                                  (not (equal target "image/png"))))
+                           types)))
+                (when type
+                  (cl-loop for reader in readers
+                           for output = (funcall reader type)
+                           when (and output
+                                     (my-agent-shell--convert-image-bytes
+                                      output type file))
+                           return t))))))
+    (unless saved
+      (when (file-exists-p file)
+        (delete-file file)))
+    saved))
+
+(defun my-agent-shell--file-uri-to-path (uri)
+  "Return local path from file URI, or nil if URI is not a file URI."
+  (when (string-prefix-p "file://" uri)
+    (let ((encoded (string-remove-prefix "file://" uri)))
+      (when (string-prefix-p "localhost/" encoded)
+        (setq encoded (concat "/"
+                              (string-remove-prefix "localhost/" encoded))))
+      (decode-coding-string (url-unhex-string encoded) 'utf-8))))
+
+(defun my-agent-shell--linux-clipboard-files ()
+  "Return readable local files copied to the Wayland or X11 clipboard."
+  (when-let* ((uri-list
+               (or (when (and (getenv "WAYLAND_DISPLAY")
+                              (executable-find "wl-paste"))
+                     (my-agent-shell--clipboard-text-output
+                      "wl-paste" '("--type" "text/uri-list")))
+                   (when (and (getenv "DISPLAY")
+                              (executable-find "xclip"))
+                     (my-agent-shell--clipboard-text-output
+                      "xclip" '("-selection" "clipboard"
+                                "-t" "text/uri-list" "-o"))))))
+    (delq nil
+          (mapcar
+           (lambda (line)
+             (let ((path (my-agent-shell--file-uri-to-path
+                          (string-trim line))))
+               (and path
+                    (file-regular-p path)
+                    (file-readable-p path)
+                    path)))
+           (split-string uri-list "[\r\n]+" t)))))
+
+(defun my-agent-shell--attach-files (files)
+  "Attach FILES to the current agent shell.  Return non-nil if attached."
+  (when-let* ((files files)
+              (shell-buffer (agent-shell--shell-buffer)))
+    (agent-shell-insert
+     :text (agent-shell--get-files-context
+            :files files
+            :agent-cwd (with-current-buffer shell-buffer
+                         (agent-shell-cwd)))
+     :shell-buffer shell-buffer)
+    t))
+
+(defun my-agent-shell--attach-clipboard-image ()
+  "Attach a clipboard image to the current agent shell.
+Return non-nil when an image was attached."
+  (when-let* ((shell-buffer (agent-shell--shell-buffer))
+              (image-path (agent-shell--save-clipboard-image
+                           :destination-dir
+                           (with-current-buffer shell-buffer
+                             (agent-shell--dot-subdir "screenshots"))
+                           :no-error t)))
+    (agent-shell-insert
+     :text (agent-shell--get-files-context :files (list image-path))
+     :shell-buffer shell-buffer)
+    t))
+
+(defun my-agent-shell-yank-wsl (orig &optional arg)
+  "Attach Windows clipboard files or images, else call yank command ORIG."
+  (if (and (derived-mode-p 'agent-shell-mode
+                           'agent-shell-viewport-edit-mode)
+           (or (my-agent-shell--attach-files
+                (my-agent-shell--windows-clipboard-files))
+               (and (not (window-system))
+                    (my-agent-shell--attach-clipboard-image))))
+      nil
+    (funcall orig arg)))
+
+(defun my-agent-shell-yank-linux (orig &optional arg)
+  "Attach Linux clipboard files or images, else call yank command ORIG."
+  (if (and (derived-mode-p 'agent-shell-mode
+                           'agent-shell-viewport-edit-mode)
+           (or (my-agent-shell--attach-files
+                (my-agent-shell--linux-clipboard-files))
+               (and (not (window-system))
+                    (my-agent-shell--attach-clipboard-image))))
+      nil
+    (funcall orig arg)))
+
 (use-package! agent-shell
   :commands (agent-shell agent-shell-switch-buffer)
   :config
@@ -237,7 +563,31 @@ when none match."
         '(display-buffer-use-least-recent-window (window-min-width . 0)))
   (add-hook 'shell-maker-finish-output-hook #'my-agent-shell-schedule-fit-output 90)
   (when my-wsl-p
-    (setq agent-shell-inhibit-system-sleep nil)))
+    (setq agent-shell-inhibit-system-sleep nil)
+    (setq agent-shell-clipboard-image-handlers
+          (cons '((:command . "powershell.exe")
+                  (:save . my-agent-shell-save-wsl-clipboard-image))
+                (seq-remove (lambda (handler)
+                              (eq (map-elt handler :save)
+                                  #'my-agent-shell-save-wsl-clipboard-image))
+                            agent-shell-clipboard-image-handlers)))
+    (unless (advice-member-p #'my-agent-shell-yank-wsl
+                             'agent-shell-yank-dwim)
+      (advice-add 'agent-shell-yank-dwim :around #'my-agent-shell-yank-wsl)))
+  (when (and (eq system-type 'gnu/linux) (not my-wsl-p))
+    (setq agent-shell-clipboard-image-handlers
+          (append
+           '(((:command . "wl-paste")
+              (:save . my-agent-shell-save-linux-clipboard-image))
+             ((:command . "xclip")
+              (:save . my-agent-shell-save-linux-clipboard-image)))
+           (seq-remove (lambda (handler)
+                         (eq (map-elt handler :save)
+                             #'my-agent-shell-save-linux-clipboard-image))
+                       agent-shell-clipboard-image-handlers)))
+    (unless (advice-member-p #'my-agent-shell-yank-linux
+                             'agent-shell-yank-dwim)
+      (advice-add 'agent-shell-yank-dwim :around #'my-agent-shell-yank-linux))))
 
 (defun my-agent-shell (arg)
   "Run `agent-shell' with ARG and refocus a source window when hiding it."
