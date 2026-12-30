@@ -84,7 +84,7 @@
        ;;term              ; basic terminal emulator for Emacs
        (:if (eq system-type 'gnu/linux)
          vterm)            ; almost the best terminal emulation in Emacs
-       ;;ghostel           ; the best terminal emulation in Emacs
+       ghostel           ; the best terminal emulation in Emacs
 
        :checkers
        syntax              ; tasing you for every semicolon you forget

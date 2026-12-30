@@ -96,6 +96,7 @@ whatever debugger was used")
 (require 'my-dape)
 
 (require 'my-compile)
+(require 'my-term)
 (require 'my-llm)
 
 (let ((dir (expand-file-name "my-confidential" doom-user-dir)))
