@@ -33,14 +33,13 @@
 ;; available. You can either set `doom-theme' or manually load a theme with the
 ;; `load-theme' function. This is the default:
 (setq doom-theme 'doom-gruvbox-light)
-
-;; Manipulate the shadow face to make it look different than the default face in
-;; gruvbox-light. minuet uses shadow for the suggestions so it is important to
-;; make the suggestions not visually interfere too much.
-(add-hook 'doom-load-theme-hook
-  (lambda ()
-    (when (eq doom-theme 'doom-gruvbox-light)
-      (set-face-attribute 'shadow nil :foreground "#aa9b8c"))))
+;; Specify both a dark and light theme, like so and Doom will choose which one
+;; to load based on your system light/dark setting:
+;;
+;;   (setq doom-theme '(doom-gruvbox . doom-gruvbox-light))   ; (DARK . LIGHT)
+;;
+;; If you want more pro-active theme switching based on OS light/dark mode, look
+;; up the `auto-dark' package.
 
 ;; This determines the style of line numbers in effect. If set to `nil', line
 ;; numbers are disabled. For relative line numbers, set this to `relative'.
