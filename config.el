@@ -296,11 +296,18 @@ run `project-compile' with that command selected."
   :desc "List agent shells" "l" #'agent-shell-list-buffers
   :desc "Switch agent shell" "s" #'agent-shell-switch-buffer)
  (:map my-agent-shell-map
+  :desc "Attention dashboard" "A" #'agent-shell-attention-dashboard
   :desc "Create agent shell" "c" #'agent-shell-new-shell
   :desc "Fork session here" "f" #'my-agent-shell-fork-here
   :desc "Full history reload" "r" #'my-agent-shell-reload-full-history)
  :desc "Agent Shell" "C-c a" my-agent-shell-navigation-map
  :desc "Agent Shell" "C-c A" my-agent-shell-map)
+
+(after! agent-shell-attention
+  (map! :map agent-shell-attention-dashboard-mode-map
+        :n "RET" #'agent-shell-attention-dashboard-visit)
+  ;; Evil's motion-state RET otherwise takes priority over the dashboard map.
+  (evil-make-intercept-map agent-shell-attention-dashboard-mode-map 'normal t))
 
 (map!
  :desc "Relaunch debug session" "C-c d d" #'my-debug-run

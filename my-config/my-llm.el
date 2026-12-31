@@ -619,6 +619,11 @@ and a dedicated Ghostel window.  Doom dedicates Ghostel popup windows, so
                              'agent-shell-yank-dwim)
       (advice-add 'agent-shell-yank-dwim :around #'my-agent-shell-yank-linux))))
 
+(use-package! agent-shell-attention
+  :after agent-shell
+  :config
+  (agent-shell-attention-mode 1))
+
 (defun my-agent-shell (arg)
   "Run `agent-shell' with ARG and refocus a source window when hiding it."
   (interactive "P")
