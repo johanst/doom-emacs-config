@@ -556,12 +556,41 @@ Return non-nil when an image was attached."
       nil
     (funcall orig arg)))
 
+(defun my-agent-shell-replace-ghostel-window (buffer _alist)
+  "Show BUFFER where a dedicated Ghostel window was, keeping the source.
+Only handle a frame with exactly two windows: the selected source window
+and a dedicated Ghostel window.  Doom dedicates Ghostel popup windows, so
+`display-buffer-use-least-recent-window' would split the source instead."
+  (let* ((source (selected-window))
+         (windows (window-list (selected-frame)))
+         (other (and (= (length windows) 2)
+                     (car (delq source windows)))))
+    (when (and other
+               (not (window-dedicated-p source))
+               (window-dedicated-p other)
+               (with-current-buffer (window-buffer other)
+                 (derived-mode-p 'ghostel-mode)))
+      (let* ((source-edges (window-edges source))
+             (other-edges (window-edges other))
+             (side (if (/= (car source-edges) (car other-edges))
+                       (if (< (car other-edges) (car source-edges))
+                           'left 'right)
+                     (if (< (cadr other-edges) (cadr source-edges))
+                         'above 'below))))
+        (delete-window other)
+        (let ((window (split-window source nil side)))
+          (set-window-buffer window buffer)
+          window)))))
+
 (use-package! agent-shell
   :commands (agent-shell agent-shell-switch-buffer)
   :config
-  ;; Reuse another window, or split if the source window is the only one.
+  ;; Reuse another window.  If Ghostel occupies the only other (dedicated)
+  ;; window, replace its pane rather than splitting the source into three.
   (setq agent-shell-display-action
-        '(display-buffer-use-least-recent-window (window-min-width . 0)))
+        '((my-agent-shell-replace-ghostel-window
+           display-buffer-use-least-recent-window)
+          (window-min-width . 0)))
   (add-hook 'shell-maker-finish-output-hook #'my-agent-shell-schedule-fit-output 90)
   (when my-wsl-p
     (setq agent-shell-inhibit-system-sleep nil)
